@@ -4323,6 +4323,28 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private LocalWeather location;
     private String weatherReport = "Weather. Press OK to choose your town or city.";
 
+    private static final int WEATHER_LOCATION_REQUEST = 712;
+    private Runnable afterWeatherPermission;
+
+    void requestWeatherLocation(Runnable callback) {
+        String permission = android.Manifest.permission.ACCESS_COARSE_LOCATION;
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            callback.run();
+        } else {
+            afterWeatherPermission = callback;
+            requestPermissions(new String[]{permission}, WEATHER_LOCATION_REQUEST);
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == WEATHER_LOCATION_REQUEST && afterWeatherPermission != null) {
+            Runnable callback = afterWeatherPermission;
+            afterWeatherPermission = null;
+            callback.run();
+        }
+    }
+
     void stopWeatherSpeech() {
         if (voiceReady) voice.stop();
     }

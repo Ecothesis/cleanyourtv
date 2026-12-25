@@ -2,9 +2,10 @@ package com.gathin.tvhome;
 
 import android.app.Dialog;
 import android.content.SharedPreferences;
-import android.view.View;
+import android.location.LocationManager;
+import android.os.CancellationSignal;
 import android.widget.Button;
-import android.widget.EditText;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -62,14 +63,84 @@ final class LocalWeather {
         rows.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(activity.getResources().getDisplayMetrics().density * 16);
         rows.setPadding(padding, padding, padding, padding);
-        EditText city = new EditText(activity);
-        city.setHint("Town or city");
-        city.setSingleLine();
-        city.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        Button nearby = new Button(activity);
+        nearby.setText("Use my approximate location");
+        nearby.setOnFocusChangeListener((v, focused) -> {
+            if (focused) speak.accept("Use my approximate location. Press OK, or move down to search.");
+        });
+        rows.addView(nearby);
+        Button city = new Button(activity);
+        city.setText("Search by town or city");
         rows.addView(city);
+        LinearLayout keyboard = new LinearLayout(activity);
+        keyboard.setOrientation(LinearLayout.VERTICAL);
+        keyboard.setVisibility(View.GONE);
+        rows.addView(keyboard);
+        TextView typed = new TextView(activity);
+        typed.setTextSize(22);
+        typed.setSingleLine();
+        keyboard.addView(typed);
         Button search = new Button(activity);
         search.setText("Search");
-        rows.addView(search);
+        StringBuilder queryText = new StringBuilder();
+        Button firstKey = null;
+        for (String letters : new String[]{"ABCDEFG", "HIJKLMN", "OPQRSTU", "VWXYZ -", "1234567890"}) {
+            LinearLayout line = new LinearLayout(activity);
+            keyboard.addView(line);
+            for (char letter : letters.toCharArray()) {
+                Button key = new Button(activity);
+                String label = letter == ' ' ? "Space" : letter == '-' ? "Hyphen" : String.valueOf(letter);
+                key.setText(letter == ' ' ? "␣" : String.valueOf(letter));
+                key.setContentDescription(label);
+                key.setTextSize(18);
+                key.setPadding(0, 0, 0, 0);
+                key.setMinimumWidth(0);
+                key.setMinWidth(0);
+                key.setOnFocusChangeListener((v, focused) -> {
+                    if (focused) speak.accept(label);
+                });
+                key.setOnClickListener(v -> {
+                    if (queryText.length() >= 60) return;
+                    queryText.append(letter);
+                    typed.setText(queryText);
+                    speak.accept(label + " entered");
+                });
+                line.addView(key, new LinearLayout.LayoutParams(0, padding * 3, 1));
+                if (firstKey == null) firstKey = key;
+            }
+        }
+        LinearLayout controls = new LinearLayout(activity);
+        keyboard.addView(controls);
+        Button delete = new Button(activity);
+        delete.setText("Delete");
+        Button read = new Button(activity);
+        read.setText("Read back");
+        for (Button button : new Button[]{delete, read, search}) {
+            controls.addView(button, new LinearLayout.LayoutParams(0, padding * 3, 1));
+            button.setOnFocusChangeListener((v, focused) -> {
+                if (focused) speak.accept(button.getText().toString());
+            });
+        }
+        delete.setOnClickListener(v -> {
+            if (queryText.length() == 0) {
+                speak.accept("Nothing to delete");
+                return;
+            }
+            char removed = queryText.charAt(queryText.length() - 1);
+            queryText.setLength(queryText.length() - 1);
+            typed.setText(queryText);
+            speak.accept("Deleted " + (removed == ' ' ? "space" : removed));
+        });
+        read.setOnClickListener(v -> speak.accept(queryText.length() == 0 ? "Nothing entered"
+                : queryText.toString().replaceAll("(.)", "$1, ")));
+        Button start = firstKey;
+        city.setOnFocusChangeListener((v, focused) -> {
+            if (focused) speak.accept("Search by town or city. Press OK for the spoken keyboard.");
+        });
+        city.setOnClickListener(v -> {
+            keyboard.setVisibility(View.VISIBLE);
+            start.requestFocus();
+        });
         TextView message = new TextView(activity);
         message.setTextSize(18);
         rows.addView(message);
@@ -79,22 +150,70 @@ final class LocalWeather {
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(rows);
         dialog.setContentView(scroll);
-        dialog.setOnDismissListener(d -> activity.stopWeatherSpeech());
-        city.setOnFocusChangeListener((v, focused) -> {
-            if (focused) speak.accept("Enter a town or city, then choose Search.");
+        CancellationSignal cancellation = new CancellationSignal();
+        dialog.setOnDismissListener(d -> {
+            cancellation.cancel();
+            activity.stopWeatherSpeech();
         });
-        search.setOnFocusChangeListener((v, focused) -> {
-            if (focused) speak.accept("Search");
+        nearby.setOnClickListener(v -> {
+            String notice = activity.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ? "Finding your approximate location"
+                    : "Allow approximate location. Choose While using the app, or move down once for Only this time.";
+            message.setText(notice);
+            speak.accept(notice);
+            activity.requestWeatherLocation(() -> {
+                if (!dialog.isShowing()) return;
+                LocationManager manager = activity.getSystemService(LocationManager.class);
+                Runnable unavailable = () -> {
+                    if (!dialog.isShowing()) return;
+                    String error = "Location unavailable. Move down to search for a town or city.";
+                    message.setText(error);
+                    speak.accept(error);
+                };
+                if (activity.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED
+                        || !manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    unavailable.run();
+                    return;
+                }
+                message.setText("Finding your approximate location…");
+                try {
+                    manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER, cancellation,
+                            activity.getMainExecutor(), fix -> {
+                        if (!dialog.isShowing()) return;
+                        if (fix == null) {
+                            unavailable.run();
+                            return;
+                        }
+                        // Round to roughly a kilometre before storing or requesting a forecast.
+                        LocalWeather place = new LocalWeather("Nearby",
+                                Math.round(fix.getLatitude() * 100.0) / 100.0,
+                                Math.round(fix.getLongitude() * 100.0) / 100.0);
+                        dialog.dismiss();
+                        select.accept(place);
+                    });
+                } catch (SecurityException | IllegalArgumentException error) {
+                    unavailable.run();
+                }
+            });
         });
         search.setOnClickListener(v -> {
-            String query = city.getText().toString().trim();
+            String query = queryText.toString().trim();
+            if (query.matches("[0-9]+")) {
+                String hint = "Please enter a town or city name instead of a postcode.";
+                message.setText(hint);
+                speak.accept(hint);
+                return;
+            }
             if (query.length() < 2) {
                 speak.accept("Enter at least two letters.");
-                city.requestFocus();
+                start.requestFocus();
                 return;
             }
             results.removeAllViews();
             search.setEnabled(false);
+            city.setEnabled(false);
             message.setText("Searching…");
             new Thread(() -> {
                 JSONArray matches = null;
@@ -109,6 +228,7 @@ final class LocalWeather {
                 activity.runOnUiThread(() -> {
                     if (!dialog.isShowing() || activity.isDestroyed()) return;
                     search.setEnabled(true);
+                    city.setEnabled(true);
                     if (places == null || places.length() == 0) {
                         String error = places == null ? "Search unavailable. Check your internet connection."
                                 : "No matching places. Try another town.";
@@ -116,6 +236,7 @@ final class LocalWeather {
                         speak.accept(error);
                         return;
                     }
+                    keyboard.setVisibility(View.GONE);
                     message.setText("Choose a place");
                     for (int i = 0; i < places.length(); i++) {
                         JSONObject item = places.optJSONObject(i);
@@ -140,15 +261,9 @@ final class LocalWeather {
                 });
             }).start();
         });
-        city.setOnEditorActionListener((v, action, event) -> {
-            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
-            search.requestFocus();
-            search.performClick();
-            return true;
-        });
         dialog.show();
-        dialog.getWindow().setLayout(padding * 27, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-        city.requestFocus();
-        speak.accept("Enter a town or city, then choose Search.");
+        dialog.getWindow().setLayout(padding * 36, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+        nearby.requestFocus();
+        speak.accept("Use my approximate location. Press OK, or move down to search.");
     }
 }
