@@ -69,7 +69,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     static final class Entry {
-        static final int APP = 0, HOME_SETTINGS = 1, CARD = 2, EMPTY = 3;
+        static final int APP = 0, HOME_SETTINGS = 1, CARD = 2, EMPTY = 3, INSTALL = 4;
 
         final int kind;
         final String label;
@@ -316,6 +316,17 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 fresh.add(new Entry(label, component, banner, icon));
             }
         }
+        // Keep the Australian services visible before installation. Installed apps replace these
+        // shortcuts on the normal package-added refresh.
+        Set<String> displayed = new HashSet<>();
+        for (Entry entry : fresh) displayed.add(entry.pkg);
+        for (String pkg : ctx.getResources().getStringArray(R.array.installable_au_apps)) {
+            if (displayed.contains(pkg) || hidden.contains(pkg) || removed.contains(pkg)) continue;
+            String label = appLabels.get(pkg);
+            if (label == null) continue;
+            fresh.add(new Entry(Entry.INSTALL, label, new ComponentName(pkg, pkg + ".InstallShortcut"),
+                    installBanner(label), null, "Install", 0xFF44536B));
+        }
         Collections.sort(fresh, (a, b) -> {
             // The owner's own order first; tiles it does not know (new installs) follow by the rule below.
             int saved = Order.compare(savedRanks, a.component.flattenToShortString(), b.component.flattenToShortString());
@@ -348,6 +359,24 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         items.clear();
         items.addAll(fresh);
         notifyDataSetChanged();
+    }
+
+    /** An explicit install shortcut, using text rather than imitating a service's official artwork. */
+    private Drawable installBanner(String label) {
+        Bitmap bitmap = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        canvas.drawColor(0xFF203044);
+        android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.WHITE);
+        paint.setTextAlign(android.graphics.Paint.Align.CENTER);
+        paint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        paint.setTextSize(58);
+        if (paint.measureText(label) > 560) paint.setTextSize(58 * 560 / paint.measureText(label));
+        canvas.drawText(label, 320, 165, paint);
+        paint.setColor(0xFFFFD65C);
+        paint.setTextSize(32);
+        canvas.drawText("Install from Google Play", 320, 237, paint);
+        return new android.graphics.drawable.BitmapDrawable(ctx.getResources(), bitmap);
     }
 
     /** icon_tiles: the app's icon centred on a dark banner-shaped tile, for apps whose own banner crops badly. */
@@ -534,6 +563,19 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     /** Opens the tile's activity by explicit component, with no extras: a card can name nothing else. */
     @SuppressWarnings("deprecation")
     private void launch(Entry e) {
+        if (e.kind == Entry.INSTALL) {
+            // Give an installation that completed after reload() precedence, then open the official listing.
+            Intent installed = ctx.getPackageManager().getLeanbackLaunchIntentForPackage(e.pkg);
+            Intent target = installed != null ? installed : new Intent(Intent.ACTION_VIEW,
+                    Uri.parse("market://details?id=" + e.pkg)).setPackage("com.android.vending");
+            try {
+                ctx.startActivity(target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (ActivityNotFoundException ex) {
+                Toast.makeText(ctx, "Google Play is unavailable. Open Google Play to install " + e.label,
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (e.kind == Entry.HOME_SETTINGS) {
             ctx.startActivity(new Intent(ctx, HomeSettingsActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -669,6 +711,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     String labelAt(int position) {
         return position >= 0 && position < items.size() ? items.get(position).label : "";
+    }
+
+    String spokenLabelAt(int position) {
+        if (position < 0 || position >= items.size()) return "";
+        Entry entry = items.get(position);
+        return entry.kind == Entry.INSTALL ? entry.label + ". Press OK to install from Google Play." : entry.label;
     }
 
     String packageAt(int position) {

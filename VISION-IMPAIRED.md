@@ -39,3 +39,9 @@ Avoid the upstream full debloat and launcher-replacement procedure when you only
 Built and tested on a 2K Blaupunkt Google TV running Android 14 (SDK 34). Verified launcher display, visible pink selection, spoken-focus events, weather retrieval, redirection after a Home press and return to the launcher when waking from standby. A full cold boot, other TV models, all physical remote keys and comprehensive screen reader compatibility need further testing.
 
 The upstream project and licence are retained. This branch adds network access for the optional weather feature and changes defaults for the prototype; it is an independent accessibility experiment.
+
+## Australian edition
+
+The `vision-impaired-au` branch contains a fixed initial order for Antenna TV, Netflix, Prime Video, YouTube, YouTube Music, Spotify, SBS On Demand, ABC iview, 7plus, 9Now and 10 (formerly 10 Play). Uninstalled streaming services appear as clearly labelled installation shortcuts that open Google Play. Installing compatible apps replaces the shortcut with the regular app tile. Other compatible installed TV apps are also discoverable. The two experimental launchers used on the test device are hidden by default.
+
+The installation shortcut was tested on the unsigned-in Blaupunkt and opened Google Play's sign-in screen. Installation and streaming while signed in remain to be tested.

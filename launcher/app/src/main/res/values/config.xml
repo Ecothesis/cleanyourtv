@@ -22,7 +22,13 @@
         <item>com.netflix.ninja</item>
         <item>com.amazon.amazonvideo.livingroom</item>
         <item>com.google.android.youtube.tv</item>
-        <item>in.startv.hotstar</item>
+        <item>com.google.android.youtube.tvmusic</item>
+        <item>com.spotify.tv.android</item>
+        <item>com.sbs.ondemand.tv</item>
+        <item>au.net.abc.iview</item>
+        <item>com.swm.live</item>
+        <item>au.com.ninenow.ctv</item>
+        <item>au.com.tenplay</item>
     </string-array>
     <!-- With fewer dock_apps than columns (or a dock app that is not installed), the free dock slots take
          the first grid apps, so the dock never shows a gap. false leaves them empty (#162); a theme can
@@ -93,8 +99,31 @@
     </string-array>
 
     <!-- A tile's name instead of the app's own: "package=Name". It also shows above the dock. -->
+    <string-array name="installable_au_apps">
+        <item>com.netflix.ninja</item>
+        <item>com.amazon.amazonvideo.livingroom</item>
+        <item>com.google.android.youtube.tv</item>
+        <item>com.google.android.youtube.tvmusic</item>
+        <item>com.spotify.tv.android</item>
+        <item>com.sbs.ondemand.tv</item>
+        <item>au.net.abc.iview</item>
+        <item>com.swm.live</item>
+        <item>au.com.ninenow.ctv</item>
+        <item>au.com.tenplay</item>
+    </string-array>
+
     <string-array name="app_labels">
         <item>com.mediatek.wwtv.tvcenter=Antenna TV</item>
+        <item>com.netflix.ninja=Netflix</item>
+        <item>com.amazon.amazonvideo.livingroom=Prime Video</item>
+        <item>com.google.android.youtube.tv=YouTube</item>
+        <item>com.google.android.youtube.tvmusic=YouTube Music</item>
+        <item>com.spotify.tv.android=Spotify</item>
+        <item>com.sbs.ondemand.tv=SBS On Demand</item>
+        <item>au.net.abc.iview=ABC iview</item>
+        <item>com.swm.live=7plus</item>
+        <item>au.com.ninenow.ctv=9Now</item>
+        <item>au.com.tenplay=10 (10 Play)</item>
     </string-array>
     <!-- A tile's artwork instead of the app's banner: "package=drawable", a banner_* drawable bundled with the
          launcher (res/drawable). banner_tv is a magenta field with the Live TV glyph. -->

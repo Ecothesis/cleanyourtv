@@ -4439,7 +4439,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         } else if (v==weather) text = weatherReport.replace("°C"," degrees Celsius").replace("\n",". ");
         else if (v.getId()==R.id.card) {
             int i=focusedTilePosition();
-            if (i>=0 && i<adapter.appCount()) text=adapter.labelAt(i);
+            if (i>=0 && i<adapter.appCount()) text=adapter.spokenLabelAt(i);
         } else if (v==btnWifi) text="Wi-Fi";
         else if (v instanceof TextView) text=((TextView)v).getText().toString();
         if (text==null || text.isEmpty()) text=String.valueOf(v.getContentDescription()==null?"":v.getContentDescription());
