@@ -6,7 +6,7 @@ An accessibility-focused experimental branch of CleanYourTV for people who navig
 
 - A thick pink outline with a dark contrasting edge around the selected application.
 - Spoken app names and top-bar controls, with an on-screen Speech switch. The launcher uses Android text-to-speech.
-- Separate focusable 24-hour time, day/date and Adelaide weather controls. Weather is fetched from Open-Meteo using fixed city coordinates over HTTPS. No device location permission is used for this forecast. The weather is currently specific to Adelaide and updates periodically while the launcher is open.
+- Highlight Weather and press OK to choose a town or city. The launcher speaks the matching places and saves your choice on this TV. It shows current conditions and today’s high, and also reads tomorrow’s forecast aloud. Open-Meteo receives the search text and the selected place’s coordinates. The forecast uses the local time zone and requires no TV location permission.
 - Antenna TV as the first tile on the tested MediaTek-based television. Three vendor utility tiles (RemoteOTA, Wi-Fi Display Sink and MultiMediaPlayer) are hidden from the launcher.
 - Optional operation as an accessible Home screen on Google TV, using the existing Home button accessibility service to redirect the stock Home screen. The configured power-on behavior returns to this launcher when the screen wakes.
 

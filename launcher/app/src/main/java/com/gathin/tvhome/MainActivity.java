@@ -4284,31 +4284,31 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private final Runnable refresh = new Runnable() {
         public void run() {
             root.postDelayed(this, 60000);
-            if (loading || android.os.SystemClock.elapsedRealtime() < nextUpdate) return;
+            if (location == null || loading || android.os.SystemClock.elapsedRealtime() < nextUpdate) return;
             loading = true;
+            LocalWeather place = location;
             new Thread(() -> {
-                HttpURLConnection c = null;
                 String result = null;
                 try {
-                    c = (HttpURLConnection) new java.net.URL(
-                        "https://api.open-meteo.com/v1/forecast?latitude=-34.93&longitude=138.60&current=temperature_2m,weather_code&daily=temperature_2m_max&forecast_days=2&timezone=Australia%2FAdelaide").openConnection();
-                    c.setConnectTimeout(7000);
-                    c.setReadTimeout(7000);
-                    try (java.util.Scanner in = new java.util.Scanner(c.getInputStream(),"UTF-8")) {
-                        JSONObject data = new JSONObject(in.useDelimiter("\\A").next());
-                        JSONObject now = data.getJSONObject("current");
-                        result = "Adelaide  " + Math.round(now.getDouble("temperature_2m")) + "°C\n"
-                            + condition(now.getInt("weather_code")) + "\nTomorrow high  "
-                            + Math.round(data.getJSONObject("daily").getJSONArray("temperature_2m_max").getDouble(1)) + "°C";
-                    }
-                } catch (Exception e) { android.util.Log.w("SimpleTV","Weather unavailable",e); }
-                finally { if (c != null) c.disconnect(); }
+                    JSONObject data = place.forecast();
+                    JSONObject now = data.getJSONObject("current");
+                    JSONObject daily = data.getJSONObject("daily");
+                    org.json.JSONArray highs = daily.getJSONArray("temperature_2m_max");
+                    result = place.name + "  " + Math.round(now.getDouble("temperature_2m")) + "°C"
+                            + "\n" + condition(now.getInt("weather_code"))
+                            + "\nToday high  " + Math.round(highs.getDouble(0)) + "°C"
+                            + "\nTomorrow, " + condition(daily.getJSONArray("weather_code").getInt(1))
+                            + ", high  " + Math.round(highs.getDouble(1)) + "°C";
+                } catch (Exception e) {
+                    android.util.Log.w("TVSpeech", "Weather unavailable");
+                }
                 final String report = result;
                 runOnUiThread(() -> {
+                    if (place != location || isDestroyed()) return;
                     loading = false;
                     nextUpdate = android.os.SystemClock.elapsedRealtime() + (report == null ? 120000 : 900000);
                     if (!isDestroyed()) {
-                        weatherReport = report == null ? "Adelaide weather unavailable" : report;
+                        weatherReport = report == null ? place.name + " weather unavailable" : report;
                         weather.setText(weatherReport.split("\nTomorrow")[0].replace("\n", "  •  ") + "   |   Open-Meteo");
                         if (weather.hasFocus()) readFocus(weather);
                     }
@@ -4320,7 +4320,30 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean loading, voiceReady, spoken;
     private long nextUpdate;
     private TextView weather, voiceButton, timeKey, dateKey;
-    private String weatherReport = "Loading Adelaide weather";
+    private LocalWeather location;
+    private String weatherReport = "Weather. Press OK to choose your town or city.";
+
+    void stopWeatherSpeech() {
+        if (voiceReady) voice.stop();
+    }
+
+    private void speakWeatherChoice(String label) {
+        if (spoken && voiceReady && !getSystemService(android.view.accessibility.AccessibilityManager.class)
+                .isTouchExplorationEnabled()) {
+            voice.speak(label, TextToSpeech.QUEUE_FLUSH, null, "weather-choice");
+        }
+    }
+
+    private void changeWeatherLocation(LocalWeather place) {
+        location = place;
+        place.save(getSharedPreferences("access", 0));
+        weatherReport = "Loading weather for " + place.name;
+        weather.setText(weatherReport);
+        loading = false;
+        nextUpdate = 0;
+        root.removeCallbacks(refresh);
+        refresh.run();
+    }
     private TextToSpeech voice;
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
     private void setupSpeech(View settings) {
@@ -4351,11 +4374,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (spoken) readFocus(v);
         });
         weather = new TextView(this);
-        weather.setText("Adelaide weather…");
+        location = LocalWeather.load(prefs);
+        if (location != null) weatherReport = "Loading weather for " + location.name;
+        weather.setText(location == null ? "Weather  •  OK to choose a place" : weatherReport);
+        weather.setSingleLine();
+        weather.setEllipsize(android.text.TextUtils.TruncateAt.END);
         weather.setTextSize(16);
         weather.setTextColor(Color.WHITE);
         RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(-2,-2);
         lp.addRule(RelativeLayout.BELOW,R.id.leftBlock);
+        lp.addRule(RelativeLayout.ALIGN_PARENT_START);
         lp.topMargin = dp(5);
         ((RelativeLayout)clockBlock.getParent()).addView(weather,lp);
         timeKey = findViewById(R.id.clock);
@@ -4386,6 +4414,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 return false;
             });
         }
+        weather.setOnClickListener(v -> LocalWeather.choose(this, this::speakWeatherChoice, this::changeWeatherLocation));
         connectVoice();
     }
 
@@ -4436,7 +4465,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             text = hour + minutes + (now.getHour() < 12 ? " A.M." : " P.M.");
         } else if (v==dateKey) {
             text = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy",java.util.Locale.ENGLISH));
-        } else if (v==weather) text = weatherReport.replace("°C"," degrees Celsius").replace("\n",". ");
+        } else if (v==weather) text = weatherReport.replace("°C"," degrees Celsius").replace("\n",". ") + (location == null ? "" : ". Press OK to change location.");
         else if (v.getId()==R.id.card) {
             int i=focusedTilePosition();
             if (i>=0 && i<adapter.appCount()) text=adapter.labelAt(i);
