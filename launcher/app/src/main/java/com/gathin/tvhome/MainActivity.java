@@ -1,4 +1,7 @@
 package com.gathin.tvhome;
+import android.speech.tts.TextToSpeech;
+import java.net.HttpURLConnection;
+import org.json.JSONObject;
 
 import android.animation.ArgbEvaluator;
 import android.animation.ValueAnimator;
@@ -939,9 +942,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : firstTopButton().getId();
             int leftButton = rtlMenuBar ? R.id.btnSettings : firstButton;
             int rightButton = rtlMenuBar ? firstButton : R.id.btnSettings;
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && v.getId() == leftButton) return weather.requestFocus();
             return keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && v.getId() == rightButton;
         };
+        setupSpeech(btnSettings);
+        voiceButton.setOnKeyListener(pillKeys);
         btnInputs.setOnKeyListener(pillKeys);
         btnWifi.setOnKeyListener(pillKeys);
         btnVpn.setOnKeyListener(pillKeys);
@@ -1127,6 +1132,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (spoken && !voiceReady) handler.postDelayed(reconnectVoice, 5000);
+        refresh.run();
         inFront = true;
         // A festival that started or ended while Home was in the background: rebuild with or without it.
         if (festive != festival.active(LocalDate.now())) {
@@ -1344,6 +1351,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        handler.removeCallbacks(reconnectVoice);
+        root.removeCallbacks(refresh);
+        if (voiceReady) voice.stop();
         inFront = false;
         // No UP reaches a paused Home, so a vendor-key hold it saw go down would still open its app later.
         // Only Home's own share is dropped: a key service that saw the same DOWN keeps its hold.
@@ -1425,6 +1435,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private final ViewTreeObserver.OnGlobalFocusChangeListener glassFocusListener = (oldF, newF) -> {
         boolean onTile = newF != null && newF.getId() == R.id.card;
         if (!onTile) hideGlass();
+        if (newF != null) newF.post(() -> { if (newF.hasFocus()) readFocus(newF); });
     };
 
     private void onStorageMounted() {
@@ -1438,6 +1449,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     protected void onDestroy() {
+        if (voice != null) voice.shutdown();
         super.onDestroy();
         ViewTreeObserver tree = getWindow().getDecorView().getViewTreeObserver();
         if (tree.isAlive()) tree.removeOnGlobalFocusChangeListener(glassFocusListener);
@@ -1504,6 +1516,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         // taken after that would arm one nothing releases.
         if (resumed && event.getKeyCode() >= 1000 && RemoteKeys.handle(this, event, homeAppKeys.get(event.getKeyCode()),
                 homeHoldAppKeys.get(event.getKeyCode()))) return true;
+        if (event.getAction()==KeyEvent.ACTION_DOWN && event.getKeyCode()==KeyEvent.KEYCODE_DPAD_UP
+                && !reordering && openPopup==null && cardPrompt==null && grid.hasFocus()
+                && focusedTilePosition()>=0 && (singleRow || focusedTilePosition()<COLUMNS)
+                && timeKey.requestFocus()) return true;
         if (handleSettingsKey(event)) return true;
         if (holdOk(event)) return true;
         if (tileMenuEnabled && !reordering && openPopup == null && cardPrompt == null
@@ -1888,7 +1904,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Rect r = tileRect;
         r.set(0, 0, card.getWidth(), card.getHeight());
         root.offsetDescendantRectToMyCoords(card, r);
-        float pad = 6f * density;        // matches GlassView's glow inset
+        float pad = 11.5f * density;        // matches GlassView's glow inset
         float scale = adapter.focusScale();
         float w = card.getWidth() * scale + 2 * pad;
         float h = card.getHeight() * scale + 2 * pad;
@@ -2516,6 +2532,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public boolean onTileVerticalKey(int position, int keyCode) {
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP && (singleRow || position < COLUMNS)
+                && !reordering && timeKey.requestFocus()) return true;
         int count = adapter.appCount();
         int target;
         if (singleRow) {
@@ -3265,7 +3283,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     private void openNetworkPill() {
         Intent i = vpnPill ? null : vpnAppIntent();
-        open(i != null ? i : systemIntent(Settings.ACTION_WIFI_SETTINGS));
+        if (i != null) {
+            open(i);
+            return;
+        }
+        Intent network = systemIntent(Settings.ACTION_WIFI_SETTINGS);
+        if (getPackageManager().resolveActivity(network, 0) != null) {
+            // TV Settings can otherwise reopen the last page in its existing task.
+            network.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        }
+        open(network);
     }
 
     /** vpn_app's launch intent, or null when none is set or it is not installed. */
@@ -3668,6 +3695,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             ((TextView) more.findViewById(R.id.title)).setText(R.string.more_inputs);
             more.findViewById(R.id.status).setVisibility(View.GONE);
             more.findViewById(R.id.dot).setVisibility(View.GONE);
+            speakRowOnFocus(more, getString(R.string.more_inputs));
             more.setOnClickListener(v -> {
                 for (View f : folded) f.setVisibility(View.VISIBLE);
                 rows.removeView(more);
@@ -3723,6 +3751,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             final Intent liveTvIntent = liveTv;
             addInputRow(rows, popup, R.drawable.ic_livetv, getString(R.string.live_tv), -1, () -> open(liveTvIntent));
         }
+        Intent googleTv = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .setPackage("com.google.android.apps.tv.launcherx");
+        if (getPackageManager().resolveActivity(googleTv, 0) != null) {
+            addInputRow(rows, popup, R.drawable.ic_livetv, "Google TV", -1, () -> {
+                HomeKeyService.visitGoogleTv();
+                open(googleTv);
+            });
+        }
         if (rows.getChildCount() == 0) {
             Toast.makeText(this, R.string.no_inputs, Toast.LENGTH_SHORT).show();
             return;
@@ -3752,7 +3788,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         popup.setAnimationStyle(0);
         popup.setElevation(0f);
         popup.setOnDismissListener(() -> {
-            if (openPopup == popup) openPopup = null;
+            if (openPopup == popup) {
+                openPopup = null;
+                if (voiceReady) voice.stop();
+            }
         });
         openPopup = popup;
         return popup;
@@ -3797,6 +3836,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             status.setVisibility(View.GONE);
             dot.setVisibility(View.GONE);
         }
+        String announcement = status.getVisibility() == View.VISIBLE ? title + ". " + status.getText() : title;
+        speakRowOnFocus(row, announcement);
         row.setOnClickListener(v -> {
             popup.dismiss();
             action.run();
@@ -4226,6 +4267,187 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 return getString(R.string.card_state_new_label);
             default:
                 return getString(R.string.card_state_new);
+        }
+    }
+    private static String condition(int code) {
+        if (code == 0) return "Clear";
+        if (code == 1) return "Mainly clear";
+        if (code == 2) return "Partly cloudy";
+        if (code == 3) return "Overcast";
+        if (code >= 95) return "Thunderstorms";
+        if (code >= 85 || (code >= 71 && code <= 77)) return "Snow";
+        if (code >= 80) return "Showers";
+        if (code >= 61) return "Rain";
+        if (code >= 51) return "Drizzle";
+        return "Fog";
+    }
+    private final Runnable refresh = new Runnable() {
+        public void run() {
+            root.postDelayed(this, 60000);
+            if (loading || android.os.SystemClock.elapsedRealtime() < nextUpdate) return;
+            loading = true;
+            new Thread(() -> {
+                HttpURLConnection c = null;
+                String result = null;
+                try {
+                    c = (HttpURLConnection) new java.net.URL(
+                        "https://api.open-meteo.com/v1/forecast?latitude=-34.93&longitude=138.60&current=temperature_2m,weather_code&daily=temperature_2m_max&forecast_days=2&timezone=Australia%2FAdelaide").openConnection();
+                    c.setConnectTimeout(7000);
+                    c.setReadTimeout(7000);
+                    try (java.util.Scanner in = new java.util.Scanner(c.getInputStream(),"UTF-8")) {
+                        JSONObject data = new JSONObject(in.useDelimiter("\\A").next());
+                        JSONObject now = data.getJSONObject("current");
+                        result = "Adelaide  " + Math.round(now.getDouble("temperature_2m")) + "°C\n"
+                            + condition(now.getInt("weather_code")) + "\nTomorrow high  "
+                            + Math.round(data.getJSONObject("daily").getJSONArray("temperature_2m_max").getDouble(1)) + "°C";
+                    }
+                } catch (Exception e) { android.util.Log.w("SimpleTV","Weather unavailable",e); }
+                finally { if (c != null) c.disconnect(); }
+                final String report = result;
+                runOnUiThread(() -> {
+                    loading = false;
+                    nextUpdate = android.os.SystemClock.elapsedRealtime() + (report == null ? 120000 : 900000);
+                    if (!isDestroyed()) {
+                        weatherReport = report == null ? "Adelaide weather unavailable" : report;
+                        weather.setText(weatherReport.split("\nTomorrow")[0].replace("\n", "  •  ") + "   |   Open-Meteo");
+                        if (weather.hasFocus()) readFocus(weather);
+                    }
+                });
+            }).start();
+        }
+    };
+
+    private boolean loading, voiceReady, spoken;
+    private long nextUpdate;
+    private TextView weather, voiceButton, timeKey, dateKey;
+    private String weatherReport = "Loading Adelaide weather";
+    private TextToSpeech voice;
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+    private void setupSpeech(View settings) {
+        android.content.SharedPreferences prefs = getSharedPreferences("access",0);
+        if (!prefs.contains("splitClock")) prefs.edit().putBoolean("splitClock",true).putBoolean("spoken",true).apply();
+        spoken = prefs.getBoolean("spoken",true);
+        LinearLayout bar = findViewById(R.id.topButtons);
+        voiceButton = new TextView(this, null, 0, R.style.TopButton);
+        voiceButton.setId(View.generateViewId());
+        voiceButton.setFocusable(true);
+        voiceButton.setText(spoken ? "Speech on" : "Speech off");
+        LinearLayout.LayoutParams voiceParams = new LinearLayout.LayoutParams(-2,dp(42));
+        voiceParams.setMarginStart(dp(10));
+        bar.addView(voiceButton, bar.indexOfChild(settings), voiceParams);
+        android.widget.TextClock day = findViewById(R.id.date);
+        day.setSingleLine(false);
+        day.setMaxLines(2);
+        day.setFormat12Hour("EEEE\nd MMMM");
+        day.setFormat24Hour("EEEE\nd MMMM");
+        day.setLineSpacing(0,1);
+        day.setLetterSpacing(0.05f);
+        day.setTextColor(Color.WHITE);
+        voiceButton.setOnClickListener(v -> {
+            spoken = !spoken;
+            getSharedPreferences("access",0).edit().putBoolean("spoken",spoken).apply();
+            voiceButton.setText(spoken ? "Speech on" : "Speech off");
+            if (voiceReady) voice.stop();
+            if (spoken) readFocus(v);
+        });
+        weather = new TextView(this);
+        weather.setText("Adelaide weather…");
+        weather.setTextSize(16);
+        weather.setTextColor(Color.WHITE);
+        RelativeLayout.LayoutParams lp = new RelativeLayout.LayoutParams(-2,-2);
+        lp.addRule(RelativeLayout.BELOW,R.id.leftBlock);
+        lp.topMargin = dp(5);
+        ((RelativeLayout)clockBlock.getParent()).addView(weather,lp);
+        timeKey = findViewById(R.id.clock);
+        dateKey = day;
+        for (View v : new View[]{timeKey,dateKey,weather}) {
+            v.setFocusable(true);
+            v.setPadding(dp(9),dp(5),dp(9),dp(5));
+            android.graphics.drawable.GradientDrawable border = new android.graphics.drawable.GradientDrawable();
+            border.setCornerRadius(dp(12));
+            border.setStroke(dp(4),0xffff399c);
+            android.graphics.drawable.StateListDrawable bg = new android.graphics.drawable.StateListDrawable();
+            bg.addState(new int[]{android.R.attr.state_focused},border);
+            v.setBackground(bg);
+            v.setOnClickListener(this::readFocus);
+            v.setOnKeyListener((item,k,e) -> {
+                if (e.getAction()!=KeyEvent.ACTION_DOWN) return false;
+                if (k==KeyEvent.KEYCODE_DPAD_DOWN) {focusTile(singleRow ? lastFocused : lastFocused % COLUMNS); return true;}
+                if (k==KeyEvent.KEYCODE_DPAD_LEFT || k==KeyEvent.KEYCODE_DPAD_UP) {
+                    if (item==weather) dateKey.requestFocus(); else if (item==dateKey) timeKey.requestFocus(); else if (voiceReady) voice.stop();
+                    return true;
+                }
+                if (k==KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    if (item==timeKey) dateKey.requestFocus();
+                    else if (item==dateKey) weather.requestFocus();
+                    else (btnInputs.isShown()?btnInputs:firstTopButton()).requestFocus();
+                    return true;
+                }
+                return false;
+            });
+        }
+        connectVoice();
+    }
+
+    private final Runnable reconnectVoice = this::connectVoice;
+
+    private void connectVoice() {
+        if (isDestroyed()) return;
+        voiceReady = false;
+        if (voice != null) voice.shutdown();
+        voice = new TextToSpeech(this, status -> {
+            if (isDestroyed()) return;
+            if (status != TextToSpeech.SUCCESS) {
+                if (resumed && spoken) handler.postDelayed(reconnectVoice, 5000);
+                return;
+            }
+            handler.removeCallbacks(reconnectVoice);
+            voiceReady = true;
+            voice.setLanguage(new java.util.Locale("en","AU"));
+            voice.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
+                public void onStart(String id){android.util.Log.i("TVSpeech","Started "+id);}
+                public void onDone(String id){android.util.Log.i("TVSpeech","Finished "+id);}
+                public void onError(String id){android.util.Log.w("TVSpeech","Failed "+id);}
+            });
+            readFocus(getCurrentFocus());
+        });
+    }
+    private void speakRowOnFocus(View row, String announcement) {
+        row.setContentDescription(announcement);
+        row.setOnFocusChangeListener((view, focused) -> {
+            if (focused) readFocus(view);
+        });
+    }
+
+    private void readFocus(View v) {
+        if (!spoken || !resumed || v==null || !v.hasFocus()
+            || getSystemService(android.view.accessibility.AccessibilityManager.class).isTouchExplorationEnabled()) return;
+        if (!voiceReady) {
+            handler.removeCallbacks(reconnectVoice);
+            handler.postDelayed(reconnectVoice, 5000);
+            return;
+        }
+        String text = "";
+        if (v==timeKey) {
+            java.time.LocalDateTime now = java.time.LocalDateTime.now();
+            int hour = (now.getHour() + 11) % 12 + 1;
+            int minute = now.getMinute();
+            String minutes = minute == 0 ? "" : (minute < 10 ? " oh " : " ") + minute;
+            text = hour + minutes + (now.getHour() < 12 ? " A.M." : " P.M.");
+        } else if (v==dateKey) {
+            text = java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy",java.util.Locale.ENGLISH));
+        } else if (v==weather) text = weatherReport.replace("°C"," degrees Celsius").replace("\n",". ");
+        else if (v.getId()==R.id.card) {
+            int i=focusedTilePosition();
+            if (i>=0 && i<adapter.appCount()) text=adapter.labelAt(i);
+        } else if (v==btnWifi) text="Wi-Fi";
+        else if (v instanceof TextView) text=((TextView)v).getText().toString();
+        if (text==null || text.isEmpty()) text=String.valueOf(v.getContentDescription()==null?"":v.getContentDescription());
+        if (text.isEmpty()) return;
+        String id = v == timeKey ? "clock " + text : v == dateKey ? "date" : v == weather ? "weather" : text;
+        if (voice.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) == TextToSpeech.ERROR) {
+            voiceReady = false;
+            handler.post(reconnectVoice);
         }
     }
 }

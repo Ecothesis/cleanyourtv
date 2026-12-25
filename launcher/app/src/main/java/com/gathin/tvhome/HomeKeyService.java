@@ -80,6 +80,15 @@ public class HomeKeyService extends AccessibilityService {
     };
     /** stock_home_redirect, the stock launcher's package. */
     private String stockHomePackage = "";
+    private boolean visitingGoogleTv;
+
+    static void visitGoogleTv() {
+        HomeKeyService service = running;
+        if (service == null) return;
+        service.visitingGoogleTv = true;
+        service.handler.removeCallbacks(service.stockHomeBack);
+        service.handler.removeCallbacks(service.recheckRedirect);
+    }
     /** Until this uptime a stock home window is one opened on purpose (voice search results), not a revived home. */
     private long stockDeepLinkUntil;
     /** power_on_home: the Live TV package to send back to Home, empty when off; armed until this uptime or a key. */
@@ -149,6 +158,7 @@ public class HomeKeyService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        stopSettingsVoice();
         if (running == this) running = null;
         handler.removeCallbacks(recheckRedirect);
         handler.removeCallbacks(stockHomeBack);
@@ -254,7 +264,8 @@ public class HomeKeyService extends AccessibilityService {
         // home_key_service.xml subscribes to no events, so the redirects ask for window changes only when one is on.
         AccessibilityServiceInfo info = getServiceInfo();
         if (info != null && (!stockHome.isEmpty() || !powerOnLiveTv.isEmpty() || watchFront)) {
-            info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+            info.eventTypes |= AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    | AccessibilityEvent.TYPE_VIEW_FOCUSED;
             // setServiceInfo() rewrites flags and drops the XML's flagRequestFilterKeyEvents, so a
             // key_filter build that also uses a window-watching redirect loses key filtering (gear/app
             // keys stop reaching the helper). Re-assert the filter flag here when key_filter is on.
@@ -339,6 +350,7 @@ public class HomeKeyService extends AccessibilityService {
             return true;
         }
         if (event.getKeyCode() == KeyEvent.KEYCODE_HOME && !stockHome.isEmpty()) {
+            visitingGoogleTv = false;
             redirectHomeKey(event);
             return false;
         }
@@ -357,6 +369,7 @@ public class HomeKeyService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        readSettingsFocus(event);
         if (event.getEventType() != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return;
         // app_keys "front:" entries: only activities count, so a toast or the volume bar doesn't change the app in front.
         if ((!frontAppKeys.isEmpty() || !frontAppScancodes.isEmpty())
@@ -379,6 +392,10 @@ public class HomeKeyService extends AccessibilityService {
         if (stockHome.isEmpty() || pkg == null || cls == null) return;
         long now = SystemClock.elapsedRealtime();
         String window = pkg.toString();
+        if (visitingGoogleTv) {
+            if (stockHomePackage.equals(window)) return;
+            if (isActivity(pkg, cls)) visitingGoogleTv = false;
+        }
         if (stockHome.contains(cls.toString())) {
             // Google TV shows voice search results in launcherx's HomeActivity, reached through the Assistant and
             // launcherx's own LauncherDeepLink; sending that back here lost the results. Such a window stays.
@@ -623,6 +640,7 @@ public class HomeKeyService extends AccessibilityService {
     }
 
     private void openHome() {
+        visitingGoogleTv = false;
         Intent open = stockHomeStays() ? new Intent(this, MainActivity.class)
                 : new Intent(Intent.ACTION_MAIN).setPackage(getPackageName());
         startActivity(open.addCategory(Intent.CATEGORY_HOME)
@@ -642,6 +660,56 @@ public class HomeKeyService extends AccessibilityService {
         ResolveInfo home = getPackageManager().resolveActivity(
                 new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), PackageManager.MATCH_DEFAULT_ONLY);
         return home != null && stockHomePackage.equals(home.activityInfo.packageName);
+    }
+
+    private android.speech.tts.TextToSpeech settingsVoice;
+    private boolean settingsReady;
+    private String pendingSettingsRow;
+
+    // Read the focused preference only. Some TV firmware omits the accessibility window ID.
+    private void readSettingsFocus(AccessibilityEvent event) {
+        boolean settings = "com.android.tv.settings".equals(String.valueOf(event.getPackageName()));
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !settings) {
+            if (settingsVoice != null) stopSettingsVoice();
+            return;
+        }
+        if (!settings || event.isPassword() || event.getEventType() != AccessibilityEvent.TYPE_VIEW_FOCUSED
+                || String.valueOf(event.getClassName()).contains("EditText")
+                || !getSharedPreferences("access", MODE_PRIVATE).getBoolean("spoken", true)
+                || getSystemService(android.view.accessibility.AccessibilityManager.class).isTouchExplorationEnabled()) return;
+        String label = android.text.TextUtils.join(". ", event.getText());
+        if (label.isEmpty() && event.getContentDescription() != null) label = event.getContentDescription().toString();
+        if (label.isEmpty()) return;
+        pendingSettingsRow = label;
+        if (settingsVoice == null) {
+            settingsVoice = new android.speech.tts.TextToSpeech(this, result -> {
+                if (settingsVoice == null || result != android.speech.tts.TextToSpeech.SUCCESS) return;
+                settingsReady = true;
+                settingsVoice.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
+                    public void onStart(String id) { android.util.Log.i("TVSpeech", "Settings speech started"); }
+                    public void onDone(String id) { android.util.Log.i("TVSpeech", "Settings speech finished"); }
+                    public void onError(String id) { android.util.Log.w("TVSpeech", "Settings speech failed"); }
+                });
+                settingsVoice.setLanguage(new java.util.Locale("en", "AU"));
+                speakSettingsRow();
+            });
+        } else if (settingsReady) speakSettingsRow();
+    }
+
+    private void speakSettingsRow() {
+        if (pendingSettingsRow == null) return;
+        int result = settingsVoice.speak(pendingSettingsRow, android.speech.tts.TextToSpeech.QUEUE_FLUSH,
+                null, "network-row");
+        android.util.Log.i("TVSpeech", "Settings row requested, result " + result);
+        if (result == android.speech.tts.TextToSpeech.ERROR) stopSettingsVoice();
+        pendingSettingsRow = null;
+    }
+
+    private void stopSettingsVoice() {
+        settingsReady = false;
+        pendingSettingsRow = null;
+        if (settingsVoice != null) settingsVoice.shutdown();
+        settingsVoice = null;
     }
 
     @Override
